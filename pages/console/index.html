@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>标签控制台</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div id="boot" class="boot">正在连接插件…</div>
+
+  <div id="app" hidden>
+    <header class="topbar">
+      <div class="topbar-main">
+        <label class="master">
+          <input type="checkbox" id="master" />
+          <span class="master-track"><span class="master-knob"></span></span>
+          <span class="master-text">插件总开关</span>
+        </label>
+        <p class="topbar-note">关掉之后不记录消息、不注入提示词，配置和表情包库都保留。</p>
+      </div>
+      <dl class="stat-strip">
+        <div><dt>可用表情包</dt><dd id="stat-stickers">–</dd></div>
+        <div><dt>活跃会话</dt><dd id="stat-sessions">–</dd></div>
+        <div><dt>解析次数</dt><dd id="stat-parsed">–</dd></div>
+        <div><dt>未命中</dt><dd id="stat-miss">–</dd></div>
+      </dl>
+    </header>
+
+    <nav class="tabs" role="tablist">
+      <button role="tab" class="tab is-active" data-tab="tags">标签</button>
+      <button role="tab" class="tab" data-tab="stickers">表情包库</button>
+      <button role="tab" class="tab" data-tab="prompt">提示词</button>
+      <button role="tab" class="tab" data-tab="debug">排查</button>
+    </nav>
+
+    <!-- ============ 标签 ============ -->
+    <section class="panel is-active" data-panel="tags">
+      <p class="lede">
+        每个标签就是一句约定：模型在回复里写下它，发送前会被换成真实的聊天动作。
+        关掉的标签不会出现在提示词里，模型也就不会用。
+      </p>
+      <div id="tag-cards" class="tag-cards"></div>
+
+      <details class="fold">
+        <summary>上下文与识别</summary>
+        <div class="grid">
+          <label class="field">
+            <span>上下文窗口</span>
+            <input type="number" min="1" max="60" data-cfg="context_window_size" />
+            <em>模型能看到最近多少条消息，也就是能引用的编号范围。</em>
+          </label>
+          <label class="field">
+            <span>单条摘要长度</span>
+            <input type="number" min="10" max="300" data-cfg="context_preview_len" />
+            <em>编号列表里每条消息最多显示多少字。</em>
+          </label>
+          <label class="field field-check">
+            <input type="checkbox" data-cfg="inject_context_list" />
+            <span>由本插件喂编号列表</span>
+            <em>已有别的插件在喂群聊上下文时可以关掉，但关掉后按编号定位的标签会失效。</em>
+          </label>
+          <label class="field field-check">
+            <input type="checkbox" data-cfg="show_sender_id" />
+            <span>编号列表里带发送者 ID</span>
+            <em>多花一点 token，换模型对「谁是谁」判断更准。</em>
+          </label>
+          <label class="field field-check">
+            <input type="checkbox" data-cfg="loose_brackets" />
+            <span>括号容错</span>
+            <em>顺带认 [引用:3]、【引用:3】、(引用:3) 和半角冒号。</em>
+          </label>
+          <label class="field">
+            <span>小表情实现方式</span>
+            <select data-cfg="face_mode">
+              <option value="emoji">替换成 emoji 字符</option>
+              <option value="component">转成 QQ 表情组件</option>
+            </select>
+            <em>emoji 在所有平台都能显示且位置不跑；QQ 组件只有 QQ 认，且会被挪到消息末尾。</em>
+          </label>
+        </div>
+      </details>
+
+      <details class="fold">
+        <summary>小玩法 · 骰子 / 猜拳</summary>
+        <p class="fold-note">
+          玩法不走正则硬卡，靠模型在回复里写 〔骰子:2d6〕 或 〔猜拳〕 触发：
+          骰子发 QQ 原生骰子动画，猜拳弹原生按钮，结果都写回上下文让模型能接着聊。
+          两个总开关都开才会注入对应规则。
+        </p>
+        <div class="grid">
+          <label class="field field-check">
+            <input type="checkbox" data-cfg="enable_fun_dice" />
+            <span>骰子玩法</span>
+            <em>开：模型知道能写 〔骰子:表达式〕，发出原生骰子动画并播报点数。</em>
+          </label>
+          <label class="field field-check">
+            <input type="checkbox" data-cfg="enable_fun_rps" />
+            <span>猜拳玩法</span>
+            <em>开：模型知道能写 〔猜拳〕，弹出原生猜拳按钮，用户点击或打字出拳都能判定。</em>
+          </label>
+          <label class="field field-check">
+            <input type="checkbox" data-cfg="dice_announce" />
+            <span>骰子播报点数</span>
+            <em>掷完动画后再发一条文字播报具体点数。关掉则只发动画不播报。</em>
+          </label>
+          <label class="field">
+            <span>玩法消息里的 bot 自称</span>
+            <input type="text" data-cfg="fun_bot_name" placeholder="留空自动用 bot 昵称" />
+            <em>玩法结果写入上下文时用的发送者名，模型看得到。</em>
+          </label>
+        </div>
+      </details>
+    </section>
+
+    <!-- ============ 表情包库 ============ -->
+    <section class="panel" data-panel="stickers">
+      <div class="row-between">
+        <p class="lede">
+          这里的名字就是模型要写的名字，起得越口语化越容易被用对。
+          描述会一起喂给模型，用来说明「什么场合发这张」。
+        </p>
+        <div class="actions">
+          <label class="btn btn-primary">
+            上传图片或 zip
+            <input type="file" id="upload" accept="image/*,.zip" multiple hidden />
+          </label>
+          <button class="btn" id="rescan">重新扫描目录</button>
+        </div>
+      </div>
+      <p class="path-hint">也可以直接把图片丢进 <code id="sticker-dir">…</code>，然后点重新扫描。</p>
+
+      <div class="grid-cfg">
+        <label class="field">
+          <span>发送方式</span>
+          <select data-cfg="sticker_send_mode">
+            <option value="append">跟在文字后面</option>
+            <option value="prepend">放在文字前面</option>
+            <option value="separate">单独发一条</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>单条最多几个</span>
+          <input type="number" min="1" max="5" data-cfg="sticker_max_per_message" />
+        </label>
+        <label class="field">
+          <span>清单注入格式</span>
+          <select data-cfg="sticker_list_style">
+            <option value="names_with_desc">名字 + 描述</option>
+            <option value="names">只给名字</option>
+            <option value="off">不注入清单</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>清单最多列几个</span>
+          <input type="number" min="1" max="300" data-cfg="sticker_list_max" />
+        </label>
+        <label class="field field-check">
+          <input type="checkbox" data-cfg="sticker_fuzzy_match" />
+          <span>名字模糊匹配</span>
+        </label>
+        <label class="field field-check">
+          <input type="checkbox" data-cfg="sticker_auto_import" />
+          <span>自动收录新图片</span>
+        </label>
+      </div>
+
+      <div class="dup-box" id="dup-box" hidden>
+        <div class="dup-head">
+          <span class="dup-title">🧹 智能去重</span>
+          <span class="dup-summary" id="dup-summary"></span>
+        </div>
+        <div id="dup-list"></div>
+        <p class="dup-note">同一张图（内容完全一样）被收了两份以上时会出现在这里。每组合并成一个：选一个保留，其余删除。</p>
+        <button class="btn btn-primary" id="dup-apply" type="button" hidden>删除其余，完成去重</button>
+      </div>
+
+      <div id="sticker-grid" class="sticker-grid"></div>
+      <p id="sticker-empty" class="empty" hidden>
+        库是空的。上传几张图片，或把文件夹里的图片扫进来，模型才会开始用表情包。
+      </p>
+    </section>
+
+    <!-- ============ 提示词 ============ -->
+    <section class="panel" data-panel="prompt">
+      <p class="lede">
+        左边是模型这一刻会读到的原文，右边是你能改的部分。改完点保存，下一轮请求立即生效。
+      </p>
+      <div class="split">
+        <div class="split-pane">
+          <div class="pane-head">
+            <span>模型会读到</span>
+            <select data-cfg="injection_position" class="inline-select">
+              <option value="after_user_input">放在本轮输入之后</option>
+              <option value="system_prepend">放在系统提示词最前</option>
+              <option value="system_append">放在系统提示词最后</option>
+            </select>
+          </div>
+          <pre id="prompt-preview" class="preview">…</pre>
+          <p class="pane-note" id="prompt-len"></p>
+        </div>
+        <div class="split-pane">
+          <div class="pane-head"><span>你能改的</span></div>
+          <label class="field">
+            <span>开头说明</span>
+            <textarea rows="3" data-cfg="prompt_header"></textarea>
+          </label>
+          <label class="field">
+            <span>结尾节制提示</span>
+            <textarea rows="3" data-cfg="prompt_footer"></textarea>
+            <em>别删这段。少了它，模型很容易每句话都塞标签。</em>
+          </label>
+          <div id="rule-fields"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 排查 ============ -->
+    <section class="panel" data-panel="debug">
+      <div class="playground">
+        <div class="pane-head"><span>试解析</span></div>
+        <p class="lede">
+          贴一段模型可能写出来的话，看看标签会被认成什么。选了会话就用真实序号，否则用假序号 1–15。
+        </p>
+        <div class="play-row">
+          <select id="play-session"><option value="">用假序号</option></select>
+          <button class="btn btn-primary" id="play-run">解析</button>
+        </div>
+        <textarea id="play-input" rows="3" placeholder="〔引用:2〕这个我真的会谢〔表情包:无语〕"></textarea>
+        <div id="play-out" class="play-out" hidden></div>
+      </div>
+
+      <div class="row-between">
+        <h2 class="h2">最近解析记录</h2>
+        <button class="btn" id="refresh-logs">刷新</button>
+      </div>
+      <div id="log-list" class="log-list"></div>
+      <p id="log-empty" class="empty" hidden>
+        还没有记录。等模型写出一个标签，这里就会出现原文和解析结果的对照。
+      </p>
+    </section>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

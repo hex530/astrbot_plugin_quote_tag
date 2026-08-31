@@ -1,0 +1,289 @@
+{
+  "enable_plugin": {
+    "description": "启用插件",
+    "type": "bool",
+    "hint": "总开关。关掉之后不记录消息、不注入提示词、不清洗标签，等于插件不存在。",
+    "default": true
+  },
+  "enable_reply_awareness": {
+    "description": "引用感知增强",
+    "type": "bool",
+    "hint": "开启后，别人引用回复消息时（无论引用的谁的），插件会解析被引用消息的内容和发送者，以「[引用消息(昵称: 内容)]」的形式拼进消息摘要，让模型不调工具也能感知到。",
+    "default": true
+  },
+  "reply_quote_max_len": {
+    "description": "引用摘要最大长度",
+    "type": "int",
+    "hint": "被引用内容超过此长度会截断并追加省略号。设置为 0 表示不截断。",
+    "default": 80
+  },
+  "reply_quote_include_msg_id": {
+    "description": "引用摘要中包含消息 ID",
+    "type": "bool",
+    "hint": "开启后引用摘要末尾会追加 MSG_ID:xxxx，模型可直接引用或撤回该消息。",
+    "default": true
+  },
+  "reply_quote_enrich_even_if_text": {
+    "description": "混合内容时也生成完整摘要",
+    "type": "bool",
+    "hint": "开启后，即使被引用消息已有文字，也会把图片、文件、卡片等非文本内容一并合成到摘要中（例如显示为「文字内容 图片」）。",
+    "default": true
+  },
+  "injection_position": {
+    "description": "提示词注入位置",
+    "type": "string",
+    "hint": "system_prepend = 系统提示词最前面；system_append = 系统提示词最后面；after_user_input = 追加在本轮用户输入之后（走 extra_user_content_parts，不破坏提示词缓存，离生成位置最近，推荐）。",
+    "default": "after_user_input",
+    "options": [
+      "after_user_input",
+      "system_prepend",
+      "system_append"
+    ]
+  },
+  "inject_context_list": {
+    "description": "注入编号消息列表",
+    "type": "bool",
+    "hint": "是否由本插件把「[序号] 发送者: 内容」的列表喂给模型。如果你已经有别的插件（比如 air_sense）在做群聊上下文喂送，可以关掉这个，只让本插件负责清洗标签和挂动作。",
+    "default": true
+  },
+  "context_window_size": {
+    "description": "编号窗口大小",
+    "type": "int",
+    "hint": "每个会话保留最近多少条消息可供引用。越大模型能引用越早的消息，但占用的 prompt token 也越多。",
+    "default": 15
+  },
+  "context_preview_len": {
+    "description": "每条消息摘要长度",
+    "type": "int",
+    "hint": "编号列表里每条消息最多显示多少个字，超出会截断。",
+    "default": 60
+  },
+  "show_sender_id": {
+    "description": "编号列表里带上发送者 ID",
+    "type": "bool",
+    "hint": "开启后显示成「张三(12345678)」。一般不需要，除非你想让模型认人。",
+    "default": false
+  },
+  "enable_tag_quote": {
+    "description": "启用「引用回复」标签",
+    "type": "bool",
+    "hint": "〔引用:3〕→ 引用回复第 3 条消息。",
+    "default": true
+  },
+  "enable_tag_sticker": {
+    "description": "启用「表情包」标签",
+    "type": "bool",
+    "hint": "〔表情包:无语〕→ 发一张本地表情包。需要先往表情包库里放图片。",
+    "default": true
+  },
+  "enable_tag_face": {
+    "description": "启用「小表情」标签",
+    "type": "bool",
+    "hint": "〔表情:笑哭〕→ 在句子里插入一个表情。默认原地换成 emoji 字符。",
+    "default": true
+  },
+  "enable_tag_at": {
+    "description": "启用「艾特」标签",
+    "type": "bool",
+    "hint": "〔艾特:3〕→ @第 3 条消息的发送者。默认关闭，因为容易惹人烦。",
+    "default": false
+  },
+  "enable_tag_react": {
+    "description": "启用「贴表情回应」标签",
+    "type": "bool",
+    "hint": "〔贴:3:赞〕→ 给第 3 条消息贴一个表情回应，不占聊天气泡。需要协议端支持 set_msg_emoji_like（NapCat / Lagrange 一般支持），默认关闭。",
+    "default": false
+  },
+  "enable_tag_poke": {
+    "description": "启用「戳一戳」标签",
+    "type": "bool",
+    "hint": "〔戳:3〕→ 戳一戳第 3 条消息的发送者。走协议端 API，各协议端动作名不统一，插件会逐个尝试。默认关闭。",
+    "default": false
+  },
+  "enable_tag_dice": {
+    "description": "启用「骰子」标签",
+    "type": "bool",
+    "hint": "〔骰子:表达式〕→ 掷 QQ 原生骰子动画。还需同时打开下方「骰子玩法」总开关才生效。",
+    "default": true
+  },
+  "enable_tag_rps": {
+    "description": "启用「猜拳」标签",
+    "type": "bool",
+    "hint": "〔猜拳〕→ 弹出 QQ 原生猜拳按钮。还需同时打开下方「猜拳玩法」总开关才生效。",
+    "default": true
+  },
+  "sticker_send_mode": {
+    "description": "表情包发送方式",
+    "type": "string",
+    "hint": "append = 跟在文字后面同一条消息里；prepend = 放在文字前面；separate = 文字发完之后再单独发一条（最像真人，但会多一条消息）。",
+    "default": "append",
+    "options": [
+      "append",
+      "prepend",
+      "separate"
+    ]
+  },
+  "sticker_max_per_message": {
+    "description": "单条回复最多几个表情包",
+    "type": "int",
+    "hint": "超出的表情包标签会被直接丢掉，防止模型一次刷一屏。",
+    "default": 1
+  },
+  "sticker_list_style": {
+    "description": "清单里怎么列表情包",
+    "type": "string",
+    "hint": "names = 只给名字；names_with_desc = 名字带描述（模型更容易用对，但费 token）；off = 不注入清单（模型只能靠自己猜名字，不推荐）。",
+    "default": "names_with_desc",
+    "options": [
+      "names_with_desc",
+      "names",
+      "off"
+    ]
+  },
+  "sticker_list_max": {
+    "description": "清单里最多列几个表情包",
+    "type": "int",
+    "hint": "按使用次数排序取前 N 个。表情包很多时用这个控制 prompt 长度。",
+    "default": 60
+  },
+  "sticker_fuzzy_match": {
+    "description": "表情包名字模糊匹配",
+    "type": "bool",
+    "hint": "开启后模型写「无语了」也能命中「无语」。关掉则要求名字完全一致。",
+    "default": true
+  },
+  "sticker_auto_import": {
+    "description": "自动收录目录里的新图片",
+    "type": "bool",
+    "hint": "开启后手动丢进 stickers/ 目录的图片会在下次扫描时自动收录，名字取文件名（去掉扩展名）。",
+    "default": true
+  },
+  "sticker_scan_interval": {
+    "description": "表情包目录扫描间隔（秒）",
+    "type": "int",
+    "default": 60,
+    "hint": "定期检查 stickers/ 目录有没有新图片。别的插件（比如门禁插件的表情包共享）运行期间丢进来的新表情包，靠这个自动收录，不用重载插件。目录没变动时开销几乎为零。"
+  },
+  "face_mode": {
+    "description": "小表情的实现方式",
+    "type": "string",
+    "hint": "emoji = 原地换成 Unicode 表情字符，所有平台都能显示，零风险（推荐）；component = 换成 QQ 原生表情组件，只有 QQ 能用，而且表情 ID 因协议端而异，可能发送失败。",
+    "default": "emoji",
+    "options": [
+      "emoji",
+      "component"
+    ]
+  },
+  "emoji_custom_map": {
+    "description": "自定义 emoji 映射",
+    "type": "text",
+    "hint": "补充或覆盖内置的「名字 -> emoji 字符」表，JSON 格式，例如 {\"摆烂\": \"🫠\", \"破防\": \"😭\"}。留空则只用内置表。",
+    "default": "",
+    "editor_mode": true,
+    "editor_language": "json"
+  },
+  "face_custom_map": {
+    "description": "自定义 QQ 表情 ID 映射",
+    "type": "text",
+    "hint": "component 模式和贴表情回应用的「名字 -> QQ 表情 ID」表，JSON 格式，例如 {\"泪流满面\": 173}。内置表只收了常见的一批，不够就在这里补。",
+    "default": "",
+    "editor_mode": true,
+    "editor_language": "json"
+  },
+  "prompt_header": {
+    "description": "规则提示词开头",
+    "type": "text",
+    "hint": "标签规则清单前面的那段引导语。",
+    "default": "【可用标签】你可以在回复里直接写下面这些标签，它们会在发送前被自动替换成真实的聊天动作，不需要调用任何工具。标签本身不会被别人看到。"
+  },
+  "prompt_footer": {
+    "description": "规则提示词结尾",
+    "type": "text",
+    "hint": "标签规则清单后面的那段收尾话，主要用来压制模型滥用标签。",
+    "default": "标签都是可选的，用不上就别写，不要为了用而用；正常聊天里不要每句话都带标签。除标签外照常说话，也不要解释自己用了什么标签。"
+  },
+  "rule_quote": {
+    "description": "引用回复的规则说明",
+    "type": "text",
+    "hint": "只在对应标签启用时才会被注入。",
+    "default": "〔引用:N〕 —— 引用回复上面编号为 N 的那条消息，只能写在回复的第一行，且整条回复最多写一个。"
+  },
+  "rule_sticker": {
+    "description": "表情包的规则说明",
+    "type": "text",
+    "hint": "只在对应标签启用时才会被注入。",
+    "default": "〔表情包:名字〕 —— 发一张表情包。名字必须从「可用表情包」清单里挑，写清单以外的名字会被忽略。"
+  },
+  "rule_face": {
+    "description": "小表情的规则说明",
+    "type": "text",
+    "hint": "只在对应标签启用时才会被注入。",
+    "default": "〔表情:名字〕 —— 在句子里插入一个小表情，比如 〔表情:笑哭〕、〔表情:无语〕，会原地变成对应的表情符号。"
+  },
+  "rule_at": {
+    "description": "艾特的规则说明",
+    "type": "text",
+    "hint": "只在对应标签启用时才会被注入。",
+    "default": "〔艾特:N〕 —— @上面编号为 N 的那条消息的发送者。"
+  },
+  "rule_react": {
+    "description": "贴表情回应的规则说明",
+    "type": "text",
+    "hint": "只在对应标签启用时才会被注入。",
+    "default": "〔贴:N:名字〕 —— 给编号 N 的那条消息贴一个表情回应(不占用聊天气泡)，比如 〔贴:3:赞〕。"
+  },
+  "rule_poke": {
+    "description": "戳一戳的规则说明",
+    "type": "text",
+    "hint": "只在对应标签启用时才会被注入。",
+    "default": "〔戳:N〕 —— 戳一戳编号 N 的那条消息的发送者。"
+  },
+  "rule_dice": {
+    "description": "骰子的规则说明",
+    "type": "text",
+    "hint": "只在对应标签启用时才会被注入。描述骰子动画与点数一致、以及使用时机，能明显提高模型正确使用的概率。",
+    "default": "〔骰子:表达式〕 —— 掷骰子。表达式写骰子数量和面数，如 〔骰子:2d6〕 表示两颗六面骰、〔骰子:d20〕 表示一颗二十面骰，直接写数字 〔骰子:20〕 也行。写这个标签会发出 QQ 原生骰子动画，动画点数与你看到的点数一致。只有用户想掷骰子/摇骰子时才能用，用完你会看到点数，可以顺着聊。"
+  },
+  "rule_rps": {
+    "description": "猜拳的规则说明",
+    "type": "text",
+    "hint": "只在对应标签启用时才会被注入。描述原生猜拳按钮的交互方式，让模型知道用户点按钮后它能看到结果。",
+    "default": "〔猜拳〕 / 〔猜拳:出拳〕 —— 和用户玩石头剪刀布。想开局时写 〔猜拳〕（不带参数），会弹出 QQ 原生猜拳按钮，用户点按钮后你能看到结果；用户直接打字出拳时写 〔猜拳:石头〕（石头/剪刀/布）回应。用户没想玩就别用。"
+  },
+  "loose_brackets": {
+    "description": "括号容错",
+    "type": "bool",
+    "hint": "开启后 []、【】、() 包起来的标签也认，冒号半角全角都认。如果你的人设台词里大量使用方头括号导致误判，可以关掉，关掉后只认标准的 〔标签:参数〕。",
+    "default": true
+  },
+  "debug_log_size": {
+    "description": "保留多少条解析记录",
+    "type": "int",
+    "hint": "WebUI 控制台「解析记录」里能翻到的条数，只存在内存里，重启即清空。",
+    "default": 30
+  },
+  "enable_fun_dice": {
+    "description": "骰子玩法",
+    "type": "bool",
+    "hint": "开启后会把「〔骰子:表达式〕」标签注入进 AI 提示词。AI 在用户想掷骰子时自愿输出该标签，插件会发出 QQ 原生骰子动画并播报点数，结果写进上下文让 AI 能接着互动。关掉则 AI 不会知道这个能力。",
+    "default": true
+  },
+  "enable_fun_rps": {
+    "description": "猜拳玩法",
+    "type": "bool",
+    "hint": "开启后会把「〔猜拳〕」标签注入进 AI 提示词。AI 想玩时输出该标签，插件发出 QQ 原生猜拳按钮；用户点击按钮或打字出拳后，插件判定输赢并把结果写进上下文。关掉则 AI 不会知道这个能力。",
+    "default": true
+  },
+  "dice_announce": {
+    "description": "骰子播报点数",
+    "type": "bool",
+    "hint": "掷出原生骰子动画后，再发一条文字播报具体点数，让 AI 和用户都知道结果。关掉则只发动画不播报。",
+    "default": true
+  },
+  "fun_bot_name": {
+    "description": "玩法消息中的 bot 自称",
+    "type": "string",
+    "hint": "玩法结果写入上下文时用的发送者名。留空则自动用 bot 自身昵称，拿不到就用 Bot。",
+    "default": ""
+  }
+}

@@ -1,0 +1,13 @@
+name: astrbot_plugin_quote_tag
+display_name: 标签动作（引用/表情包/贴表情）
+short_desc: 让 LLM 靠输出标签完成引用回复、发表情包、贴表情，不占工具调用
+desc: 让 LLM 通过输出特定标签自动转换为真实聊天动作——引用回复、发本地表情包、插入小表情、@人、贴表情回应、戳一戳，全程不消耗 function calling。标签处理器可扩展，规则提示词、注入位置、每个标签的开关都可配置，并自带 WebUI 控制台用于管理表情包库（含智能去重）、预览注入提示词和排查解析结果。
+version: 0.4.2
+author: 夕小柠
+repo: ''
+support_platforms:
+  - aiocqhttp
+  - telegram
+  - discord
+  - lark
+  - slack
