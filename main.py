@@ -67,7 +67,7 @@ except ImportError:  # pragma: no cover
     from sticker_store import StickerStore
 
 PLUGIN_NAME = "astrbot_plugin_quote_tag"
-PLUGIN_VERSION = "0.4.2"
+PLUGIN_VERSION = "0.4.3"
 
 EXTRA_SEQ_MSG = "quote_tag_seq_msg"
 EXTRA_SEQ_USER = "quote_tag_seq_user"

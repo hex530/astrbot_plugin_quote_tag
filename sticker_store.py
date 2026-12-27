@@ -137,16 +137,38 @@ class StickerStore:
         return {n: m for n, m in self.data.get("stickers", {}).items()
                 if m.get("enabled", True) and not m.get("missing")}
 
+    @staticmethod
+    def _split_desc_suffix(name):
+        """把提示词里的「名字(描述)」拆开；拆不出就只返回原文。"""
+        text = str(name or "").strip()
+        m = re.match(r"^(.*?)\s*[（(]([^（）()]*)[）)]\s*$", text)
+        if not m:
+            return text, ""
+        base = m.group(1).strip() or text
+        return base, m.group(2).strip()
+
     def resolve(self, name, fuzzy=True):
         """LLM 给的名字 -> {"name","path"}，找不到返回 None"""
+        q = str(name or "").strip()
+        if not q:
+            return None
         avail = self.available()
         if not avail:
             return None
         cands = {n: m.get("aliases") or [] for n, m in avail.items()}
-        hit = match_name(name, cands, fuzzy=fuzzy)
-        if not hit:
-            return None
-        return {"name": hit, "path": os.path.join(self.dir, avail[hit]["file"])}
+        base, _desc = self._split_desc_suffix(q)
+        queries = [q]
+        if base and base != q:
+            queries.append(base)
+        for query in queries:
+            hit = match_name(query, cands, fuzzy=False)
+            if hit:
+                return {"name": hit, "path": os.path.join(self.dir, avail[hit]["file"])}
+        for query in queries:
+            hit = match_name(query, cands, fuzzy=fuzzy)
+            if hit:
+                return {"name": hit, "path": os.path.join(self.dir, avail[hit]["file"])}
+        return None
 
     def prompt_list(self, style="names", limit=60):
         """生成注入提示词用的表情包清单"""

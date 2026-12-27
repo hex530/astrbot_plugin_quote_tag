@@ -85,6 +85,13 @@ def main():
     check("库里没有的表情包被丢掉", r.stickers, [])
     check("表情包标签不外泄", r.text, "嗯")
 
+    r = parse("带描述〔表情包:随便(在角落哭)〕", ctx({"随便(在角落哭)": "/tmp/x"}), ALL_ON)
+    check("带括号描述的表情包命中", [s["name"] for s in r.stickers], ["随便(在角落哭)"])
+    check("带括号描述的表情包标签被清掉", r.text, "带描述")
+
+    r = parse("未知〔表情包:Image_123(在角落哭)〕", ctx(), ALL_ON)
+    check("带括号描述的未知表情包不外泄", r.text, "未知")
+
     r = parse("〔表情包:无语〕〔表情包:摸头〕", ctx(), dict(ALL_ON, sticker_max=1))
     check("超出上限只留一个", len(r.stickers), 1)
 
@@ -163,6 +170,13 @@ def main():
         hit = store.resolve("高兴")
         check("别名能查到", hit and hit["name"], "开心")
         check("清单带描述", store.prompt_list("names_with_desc"), "开心(咧嘴笑)")
+        hit = store.resolve("开心(咧嘴笑)")
+        check("清单里的带描述名字能解析", hit and hit["name"], "开心")
+        hit = store.resolve("开心（咧嘴笑）")
+        check("全角括号描述也能解析", hit and hit["name"], "开心")
+        r = parse("测试〔表情包:开心(咧嘴笑)〕", {"resolve_sticker": store.resolve}, ALL_ON)
+        check("带括号描述的表情包端到端", [s["name"] for s in r.stickers], ["开心"])
+        check("带括号描述的标签被清掉", r.text, "测试")
         check("改名", store.update("开心", {"name": "大笑"}), "大笑")
         store.update("大笑", {"enabled": False})
         check("停用后不可用", store.available(), {})
