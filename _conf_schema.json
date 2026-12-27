@@ -29,6 +29,12 @@
     "hint": "开启后，即使被引用消息已有文字，也会把图片、文件、卡片等非文本内容一并合成到摘要中（例如显示为「文字内容 图片」）。",
     "default": true
   },
+  "reply_quote_show_date": {
+    "description": "引用时间显示日期",
+    "type": "bool",
+    "hint": "开启后引用时间显示为「2026-10-04 03:05」，关闭则只显示「03:05」。",
+    "default": true
+  },
   "injection_position": {
     "description": "提示词注入位置",
     "type": "string",
@@ -44,6 +50,12 @@
     "description": "注入编号消息列表",
     "type": "bool",
     "hint": "是否由本插件把「[序号] 发送者: 内容」的列表喂给模型。如果你已经有别的插件（比如 air_sense）在做群聊上下文喂送，可以关掉这个，只让本插件负责清洗标签和挂动作。",
+    "default": true
+  },
+  "inject_context_list_private": {
+    "description": "注入编号消息列表（私聊专用）",
+    "type": "bool",
+    "hint": "私聊时是否也喂「[序号] 发送者: 内容」清单。群聊看上面那项。",
     "default": true
   },
   "context_window_size": {
@@ -143,8 +155,14 @@
   "sticker_list_max": {
     "description": "清单里最多列几个表情包",
     "type": "int",
-    "hint": "按使用次数排序取前 N 个。表情包很多时用这个控制 prompt 长度。",
-    "default": 60
+    "hint": "按常用、最近使用和最近收录综合排序，每组取代表后最多列 N 个。默认 50，用这个控制 prompt 长度。",
+    "default": 50
+  },
+  "sticker_owner_ids": {
+    "description": "主人 ID（只给主人用的范围）",
+    "type": "string",
+    "hint": "逗号分隔。私聊时发送人 ID 在这里面，才会看到「只给主人」范围的表情包；微信主人 ID 也一起填。",
+    "default": "123456789"
   },
   "sticker_fuzzy_match": {
     "description": "表情包名字模糊匹配",
@@ -207,6 +225,12 @@
     "type": "text",
     "hint": "只在对应标签启用时才会被注入。",
     "default": "〔引用:N〕 —— 引用回复上面编号为 N 的那条消息，只能写在回复的第一行，且整条回复最多写一个。"
+  },
+  "rule_quote_private": {
+    "description": "引用回复的规则说明（私聊专用）",
+    "type": "text",
+    "hint": "只在私聊且引用标签启用时生效；留空则退回上面的通用规则。",
+    "default": "〔引用:N〕 —— 引用回复上面编号为 N 的那条消息。可以在一轮回复里写多个，位置随意：标签管它后面紧跟的那一段话，写到哪就引用到哪，系统会把它们拆成几条消息分别发出去。现在是私聊，就你们俩，上下文都在眼前，默认不要引用；只有要明确回指前面某一句、或者怕对方不知道你在答哪句的时候才用。只写这个标签就行，不要在正文里再把那条消息的原话复述一遍。"
   },
   "rule_sticker": {
     "description": "表情包的规则说明",

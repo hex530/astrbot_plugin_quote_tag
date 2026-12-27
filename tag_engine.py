@@ -134,12 +134,14 @@ class ParseResult:
     misses      识别到标签但解析不出目标 [{"tag","raw","reason"}]，给 WebUI 排查用
     """
 
-    __slots__ = ("text", "reply_id", "ats", "stickers", "faces",
+    __slots__ = ("text", "reply_id", "replies", "segments", "ats", "stickers", "faces",
                  "reactions", "pokes", "dice", "rps", "hits", "misses")
 
     def __init__(self):
         self.text = ""
         self.reply_id = None
+        self.replies = []
+        self.segments = []
         self.ats = []
         self.stickers = []
         self.faces = []
@@ -153,13 +155,15 @@ class ParseResult:
     @property
     def touched(self):
         """这次到底有没有解析出任何东西"""
-        return bool(self.reply_id or self.ats or self.stickers or self.faces
+        return bool(self.reply_id or self.replies or self.ats or self.stickers or self.faces
                     or self.reactions or self.pokes or self.dice or self.rps)
 
     def to_dict(self):
         return {
             "text": self.text,
             "reply_id": self.reply_id,
+            "replies": list(self.replies),
+            "segments": list(self.segments),
             "ats": list(self.ats),
             "stickers": [{"name": s["name"]} for s in self.stickers],
             "faces": list(self.faces),
@@ -175,6 +179,41 @@ class ParseResult:
 # ============================================================
 # 主解析函数
 # ============================================================
+
+_PH_RE = re.compile("@@QTQ([0-9]+)@@")
+
+
+def _split_by_placeholders(text, replies):
+    """按引用占位符切段：引用标记它后面的文字"""
+    segs = []
+    pos = 0
+    pending = None
+    for m in _PH_RE.finditer(text):
+        idx = int(m.group(1))
+        chunk = text[pos:m.start()]
+        if pending is not None or chunk.strip():
+            segs.append({"reply_id": pending, "text": chunk})
+        pending = replies[idx]["id"] if 0 <= idx < len(replies) else None
+        pos = m.end()
+    tail = text[pos:]
+    if pending is not None or tail.strip():
+        segs.append({"reply_id": pending, "text": tail})
+    return segs
+
+
+_REPLY_ALIAS_RE = re.compile(r"\[\s*reply\s*[:\uff1a]\s*([^\]]+?)\s*\]", re.IGNORECASE)
+_LEAD_FENCE_RE = re.compile(r"^\s*`{3,}[ \t]*")
+_TRAIL_FENCE_RE = re.compile(r"[ \t]*`{3,}\s*$")
+_Q_OPEN = chr(0x3014) + chr(0x5f15) + chr(0x7528) + ":"
+_Q_CLOSE = chr(0x3015)
+
+
+def _normalize_llm_text(text):
+    text = _REPLY_ALIAS_RE.sub(lambda m: _Q_OPEN + m.group(1) + _Q_CLOSE, text)
+    text = _LEAD_FENCE_RE.sub("", text)
+    text = _TRAIL_FENCE_RE.sub("", text)
+    return text
+
 
 def parse(raw_text, ctx, opts=None):
     """
@@ -208,6 +247,7 @@ def parse(raw_text, ctx, opts=None):
 
     res = ParseResult()
     text = raw_text or ""
+    text = _normalize_llm_text(text)
 
     def _bump(key):
         res.hits[key] = res.hits.get(key, 0) + 1
@@ -228,12 +268,14 @@ def parse(raw_text, ctx, opts=None):
             n = _seq(m.group(1))
             if n is None:
                 _miss("quote", m.group(0), "序号不是数字")
-            elif res.reply_id is not None:
-                _miss("quote", m.group(0), "已经有引用了，忽略多余的")
             elif n not in seq_msg:
                 _miss("quote", m.group(0), "序号不在本轮可引用范围内")
             else:
-                res.reply_id = seq_msg[n]
+                _qi = len(res.replies)
+                res.replies.append({"id": seq_msg[n], "seq": n})
+                if res.reply_id is None:
+                    res.reply_id = seq_msg[n]
+                return "@@QTQ%d@@" % _qi
             return ""
         text = pats["quote"].sub(_sub_quote, text)
 
@@ -339,6 +381,10 @@ def parse(raw_text, ctx, opts=None):
             res.rps.append((m.group(1) or "").strip())
             return ""
         text = pats["rps"].sub(_sub_rps, text)
+
+    if res.replies and _PH_RE.search(text):
+        res.segments = _split_by_placeholders(text, res.replies)
+        text = _PH_RE.sub("", text)
 
     res.text = _tidy(text)
     return res

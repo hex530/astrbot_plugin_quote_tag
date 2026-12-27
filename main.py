@@ -67,15 +67,39 @@ except ImportError:  # pragma: no cover
     from sticker_store import StickerStore
 
 PLUGIN_NAME = "astrbot_plugin_quote_tag"
-PLUGIN_VERSION = "0.4.3"
+PLUGIN_VERSION = "0.4.5"
 
 EXTRA_SEQ_MSG = "quote_tag_seq_msg"
 EXTRA_SEQ_USER = "quote_tag_seq_user"
 EXTRA_PLAN = "quote_tag_plan"
+
+# lookpost tag: hidden from user, fires one qzone proactive scan
+LOOKPOST_RE = re.compile(
+    r"[\u3014\u3010\uff3b\[]\s*(?:\u770b\u8bf4\u8bf4|\u5237\u8bf4\u8bf4|\u770b\u7a7a\u95f4|\u5237\u7a7a\u95f4|\u770b\u4e0b\u8bf4\u8bf4)\s*[\u3015\u3011\uff3d\]]"
+)
+QZONE_STAR_NAME = "astrbot_plugin_xiaoning_qzone"
+EXTRA_LOOKPOST = "quote_tag_lookpost"
 # 兼容 0.1.0：其他插件(air_sense 等)可能在读这个 key
 EXTRA_LEGACY_REPLY = "quote_tag_reply_component"
 
 ZWSP = "\u200b"
+
+_INTERNAL_CONTEXT_BLOCK_RE = re.compile(
+    r"<(quoted_message|forward_content)\b[^>]*>.*?</\1\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
+_INTERNAL_CONTEXT_MARKUP_RE = re.compile(
+    r"</?(?:quoted_message|forward_content)\b[^>]*>",
+    re.IGNORECASE,
+)
+
+
+def _strip_internal_context_tags(text: str) -> str:
+    if not text:
+        return ""
+    text = _INTERNAL_CONTEXT_BLOCK_RE.sub("", str(text))
+    text = _INTERNAL_CONTEXT_MARKUP_RE.sub("", text)
+    return text.strip()
 
 
 # ============================================================
@@ -139,6 +163,31 @@ def make_image(path, platform=None):
         return None
 
 
+_ATTACH_PLACEHOLDER_RE = re.compile(
+    r"\[Image Attachment(?: in quoted message)?:\s*path\s+([^\]\r\n]+)\]"
+)
+_IMG_EXTS = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp")
+
+
+def _extract_attachment_paths(text):
+    """抠掉模型输出里照抄的 AstrBot 图片占位符。
+
+    核心会给模型塞一行 [Image Attachment: path X] 当图片的位置说明书，它偶尔
+    会当正文原样回吐，聊天里就冒出一串路径。这里把它从正文里剔掉；如果那个
+    路径确实是张存在的图，就收集起来，交给发送链当真正的图片发出去。
+    返回 (清洗后的文本, 要发的图片路径列表)。
+    """
+    imgs = []
+
+    def _rep(m):
+        p = (m.group(1) or "").strip()
+        if os.path.splitext(p)[1].lower() in _IMG_EXTS and os.path.isfile(p):
+            imgs.append(p)
+        return ""  # 文件在不在都剔掉，绝不让路径文本漏给用户
+
+    return _ATTACH_PLACEHOLDER_RE.sub(_rep, text or ""), imgs
+
+
 def _file_to_base64(path, max_bytes=None):
     """读本地图片转 base64 纯数据(不含前缀)。超限返回 None。"""
     try:
@@ -192,6 +241,16 @@ def _maybe_int(v):
 # 默认提示词
 # ============================================================
 
+WECHAT_CONTEXT_TAG_GUARD = (
+    "补充：上下文里的 `<quoted_message ...>...</quoted_message>` 只是用户引用某条消息时给你的只读标记，"
+    "不是你的回复格式。不要复读、照抄或输出这些标签；你要主动引用回复，只能用上面的 `〔引用:N〕` 标签。"
+)
+
+
+def wechat_context_tag_guard(platform_name: str) -> str:
+    return WECHAT_CONTEXT_TAG_GUARD if platform_name == "wechat_agent" else ""
+
+
 DEFAULTS = {
     "prompt_header": (
         "【可用标签】你可以在回复里直接写下面这些标签，它们会在发送前被自动替换成"
@@ -200,14 +259,24 @@ DEFAULTS = {
     "prompt_footer": (
         "标签都是可选的，用不上就别写，不要为了用而用；正常聊天里不要每句话都带标签。"
         "除标签外照常说话，也不要解释自己用了什么标签。"
+        "不要复述对方刚说过的话，也不要把自己上一轮说过的话再讲一遍。"
     ),
     "rule_quote": (
-        "〔引用:N〕 —— 引用回复上面编号为 N 的那条消息，只能写在回复的第一行，"
-        "且整条回复最多写一个。"
+        "〔引用:N〕 —— 引用回复上面编号为 N 的那条消息。可以在一轮回复里写多个，"
+        "位置随意：标签管它后面紧跟的那一段话，写到哪就引用到哪，系统会把它们"
+        "拆成几条消息分别发出去。只写标签就行，不要在正文里把被引用那句话再抄一遍。"
+    ),
+    "rule_quote_private": (
+        "〔引用:N〕 —— 引用回复上面编号为 N 的那条消息。可以在一轮回复里写多个，"
+        "位置随意：标签管它后面紧跟的那一段话，写到哪就引用到哪，系统会把它们"
+        "拆成几条消息分别发出去。现在是私聊，就你们俩，上下文都在眼前，默认不要引用；"
+        "只有要明确回指前面某一句、或者怕对方不知道你在答哪句的时候才用。"
+        "只写这个标签就行，不要在正文里再把那条消息的原话复述一遍。"
     ),
     "rule_sticker": (
-        "〔表情包:名字〕 —— 发一张表情包。名字必须从「可用表情包」清单里挑，"
-        "写清单以外的名字会被忽略。"
+        "〔表情包:名字或表达〕 —— 发一张表情包。优先从「常用表情包」清单里挑；"
+        "清单里没有合适的，可以直接写你想表达的意思或场景（如〔表情包:装可怜〕、"
+        "〔表情包:晚安〕），系统会在整个表情包库里找最接近的一张。"
     ),
     "rule_face": (
         "〔表情:名字〕 —— 在句子里插入一个小表情，比如 〔表情:笑哭〕、〔表情:无语〕，"
@@ -230,9 +299,14 @@ DEFAULTS = {
         "（不带参数），会弹出 QQ 原生猜拳按钮，用户点按钮后你能看到结果；"
         "用户直接打字出拳时写 〔猜拳:石头〕（石头/剪刀/布）回应。用户没想玩就别用。"
     ),
+    "rule_lookpost": (
+        "〔看说说〕 —— 想去看一眼对方最近发的说说时，在回复里写这个标签，"
+        "系统会替你去翻一遍并顺手点赞或评论，不用调工具，也别解释这个标签。"
+    ),
 }
 
 RULE_KEYS = {
+    "lookpost": "rule_lookpost",
     "quote": "rule_quote",
     "sticker": "rule_sticker",
     "face": "rule_face",
@@ -244,6 +318,7 @@ RULE_KEYS = {
 }
 
 TAG_LABELS = {
+    "lookpost": "看说说",
     "quote": "引用回复",
     "sticker": "表情包",
     "face": "QQ 小表情",
@@ -263,6 +338,7 @@ CONFIG_DEFAULTS = {
     "reply_quote_max_len": 80,
     "reply_quote_include_msg_id": True,
     "reply_quote_enrich_even_if_text": True,
+    "reply_quote_show_date": True,
     "context_window_size": 15,
     "inject_context_list": True,
     "context_preview_len": 60,
@@ -279,6 +355,8 @@ CONFIG_DEFAULTS = {
     "enable_tag_dice": True,
     "enable_tag_rps": True,
     "rule_quote": DEFAULTS["rule_quote"],
+    "rule_quote_private": DEFAULTS["rule_quote_private"],
+    "inject_context_list_private": True,
     "rule_sticker": DEFAULTS["rule_sticker"],
     "rule_face": DEFAULTS["rule_face"],
     "rule_at": DEFAULTS["rule_at"],
@@ -292,7 +370,8 @@ CONFIG_DEFAULTS = {
     "sticker_auto_import": True,
     "sticker_scan_interval": 60,
     "sticker_list_style": "names_with_desc",
-    "sticker_list_max": 60,
+    "sticker_list_max": 50,
+    "sticker_owner_ids": "123456789",
     "face_mode": "emoji",
     "face_custom_map": "",
     "emoji_custom_map": "",
@@ -471,10 +550,23 @@ class QuoteTagPlugin(Star):
                             seg.text = summary_with_id
                         summary = summary_with_id
                 nickname = (getattr(seg, "sender_nickname", "") or "").strip() or "N/A"
-                if summary:
-                    prefixes.append(f"[引用消息({nickname}: {summary})]")
+                _qts = getattr(seg, "time", 0) or 0
+                try:
+                    _qts = int(_qts)
+                except Exception:
+                    _qts = 0
+                if _qts > 1000000000000:
+                    _qts = _qts // 1000
+                if _qts > 0:
+                    _qtfmt = "%Y-%m-%d %H:%M" if bool(self._c("reply_quote_show_date", True)) else "%H:%M"
+                    _qtstr = time.strftime(_qtfmt, time.localtime(_qts))
                 else:
-                    prefixes.append("[引用消息]")
+                    _qtstr = ""
+                _qhead = (nickname + " " + _qtstr) if _qtstr else nickname
+                if summary:
+                    prefixes.append(f"[引用消息({_qhead}: {summary})]")
+                else:
+                    prefixes.append(f"[引用消息({_qhead})]")
             if prefixes:
                 return " ".join(prefixes).strip() + " "
             return ""
@@ -561,6 +653,24 @@ class QuoteTagPlugin(Star):
             logger.warning(f"[quote_tag] 配置项 {key} 不是合法的 JSON，已忽略")
             return {}
 
+    def _sticker_owner_ids(self):
+        raw = self._c("sticker_owner_ids", "123456789")
+        if isinstance(raw, (list, tuple, set)):
+            items = [str(x).strip() for x in raw]
+        else:
+            items = re.split(r"[,，\s]+", str(raw or ""))
+        return {x for x in items if x}
+
+    def _sticker_audience(self, event):
+        try:
+            sender = str(event.get_sender_id() or "")
+            group_id = str(event.get_group_id() or "")
+            if group_id:
+                return "group"
+            return "owner" if sender in self._sticker_owner_ids() else "private"
+        except Exception:
+            return "all"
+
     def _parse_opts(self):
         return {
             "enabled": self._enabled_tags(),
@@ -569,12 +679,14 @@ class QuoteTagPlugin(Star):
             "sticker_max": self._c("sticker_max_per_message", 1),
         }
 
-    def _parse_ctx(self, seq_msg, seq_user):
+    def _parse_ctx(self, seq_msg, seq_user, audience="all"):
         fuzzy = bool(self._c("sticker_fuzzy_match", True))
         return {
             "seq_to_msg_id": seq_msg or {},
             "seq_to_user_id": seq_user or {},
-            "resolve_sticker": (lambda n: self.store.resolve(n, fuzzy=fuzzy)),
+            "resolve_sticker": (
+                lambda n: self.store.resolve(n, fuzzy=fuzzy, audience=audience)
+            ),
             "emoji_map": self._emoji_map(),
             "face_id_map": self._face_id_map(),
         }
@@ -583,16 +695,28 @@ class QuoteTagPlugin(Star):
     # 提示词拼装
     # ------------------------------------------------------------
 
-    def build_rule_prompt(self):
-        """拼出这一刻会注入的标签规则原文(WebUI 的预览也调这个)"""
+    def build_rule_prompt(self, is_private=False, audience="all"):
+        """拼出这一刻会注入的标签规则原文(WebUI 的预览也调这个)
+
+        is_private=True 时，引用规则换成私聊专用那份（私聊上下文都在眼前，默认别引用）。
+        """
         tags = self._enabled_tags()
         lines = []
         for key in ALL_TAG_KEYS:
             if not tags.get(key):
                 continue
-            txt = str(self._c(RULE_KEYS[key], DEFAULTS[RULE_KEYS[key]]) or "").strip()
+            rule_key = RULE_KEYS[key]
+            if key == "quote" and is_private:
+                private_txt = str(self._c("rule_quote_private", DEFAULTS["rule_quote_private"]) or "").strip()
+                if private_txt:
+                    rule_key = "rule_quote_private"
+            txt = str(self._c(rule_key, DEFAULTS[rule_key]) or "").strip()
             if txt:
                 lines.append(txt)
+        if bool(self._c("enable_tag_lookpost", True)):
+            _lp = str(self._c("rule_lookpost", DEFAULTS["rule_lookpost"]) or "").strip()
+            if _lp:
+                lines.append(_lp)
         if not lines:
             return ""
 
@@ -604,9 +728,10 @@ class QuoteTagPlugin(Star):
 
         if tags.get("sticker"):
             style = self._c("sticker_list_style", "names_with_desc")
-            listing = self.store.prompt_list(style, self._c("sticker_list_max", 60))
+            listing = self.store.prompt_list(
+                style, self._c("sticker_list_max", 50), audience=audience)
             if listing:
-                blocks.append("可用表情包：" + listing)
+                blocks.append("常用表情包（可写名字，也可写表达）：" + listing)
             else:
                 blocks.append("（表情包库现在是空的，所以先不要写表情包标签。）")
 
@@ -642,10 +767,54 @@ class QuoteTagPlugin(Star):
                 await self._handle_rps_choice(event, rps_choice)
                 return  # 猜拳结果已由插件直接发出并写进缓冲区，不再走 LLM
             umo = event.unified_msg_origin
+            limit = max(10, int(self._c("context_preview_len", 60)))
+
+            # 输入状态这类通知事件没有正文，别占用引用编号
+            try:
+                raw = getattr(event.message_obj, "raw_message", None)
+                if isinstance(raw, dict) and str(raw.get("post_type") or "") == "notice":
+                    if str(raw.get("sub_type") or "") != "poke":
+                        return
+            except Exception:
+                pass
+
+            # 防抖插件会把同一段时间里的多条消息合并成一个事件，合并前把每条原始
+            # 消息挂在 extra 上。这里按原始消息逐条编号，模型引用时才能精确对上号。
+            merged_items = None
+            try:
+                merged_items = event.get_extra("debounce_merged_items")
+            except Exception:
+                merged_items = None
+            if merged_items:
+                sender = event.get_sender_name() or str(event.get_sender_id())
+                sender_id = str(event.get_sender_id())
+                now_ts = int(time.time())
+                for item in merged_items:
+                    text = str((item or {}).get("text") or "").strip()
+                    if not text and (item or {}).get("images"):
+                        text = "[图片]"
+                    if not text:
+                        continue
+                    if len(text) > limit + 40:
+                        text = text[:limit + 40] + "…"
+                    self._seq_counter[umo] += 1
+                    self._buffers[umo].append({
+                        "seq": self._seq_counter[umo],
+                        "message_id": (item or {}).get("message_id")
+                        or event.message_obj.message_id,
+                        "sender": sender,
+                        "sender_id": sender_id,
+                        "text": text,
+                        "ts": now_ts,
+                    })
+                return
+
+            text = self._summarize(event)
+            if not text:
+                # 没有可读内容的消息不占编号，避免模型引到空消息
+                return
             self._seq_counter[umo] += 1
             seq = self._seq_counter[umo]
-            limit = max(10, int(self._c("context_preview_len", 60)))
-            text = self._summarize(event) or "[空消息]"
             # 引用感知增强：别人引用回复时，把「引用了谁的什么内容」拼进摘要
             if bool(self._c("enable_reply_awareness", True)):
                 quote_prefix = self._enhance_reply_quote(event)
@@ -674,7 +843,12 @@ class QuoteTagPlugin(Star):
             chain = []
         parts = []
         for c in chain:
-            t = str(getattr(c, "type", "") or c.__class__.__name__).lower()
+            # ComponentType 是 str 枚举，str() 会得到 "ComponentType.Image"，
+            # 取 value 才是 "Image"，否则图片/表情全被漏掉。
+            raw_type = getattr(c, "type", None)
+            t = str(
+                getattr(raw_type, "value", raw_type) or c.__class__.__name__
+            ).lower()
             if t in ("plain", "text"):
                 parts.append(str(getattr(c, "text", "") or ""))
             elif t == "image":
@@ -685,6 +859,8 @@ class QuoteTagPlugin(Star):
                 parts.append(f"@{getattr(c, 'qq', '')}")
             elif t == "reply":
                 parts.append("[引用]")
+            elif t == "poke":
+                parts.append("[戳一戳]")
             elif t == "record":
                 parts.append("[语音]")
             elif t == "video":
@@ -696,6 +872,16 @@ class QuoteTagPlugin(Star):
         out = "".join(parts).strip()
         if out:
             return out
+        # QQ 表情包（mface）会被平台适配器直接丢掉，链里看不到，只能查原始事件
+        try:
+            raw = getattr(event.message_obj, "raw_message", None)
+            segs = raw.get("message") if isinstance(raw, dict) else None
+            if isinstance(segs, list):
+                for seg in segs:
+                    if isinstance(seg, dict) and seg.get("type") == "mface":
+                        return "[表情包]"
+        except Exception:
+            pass
         try:
             return (event.message_str or "").strip()
         except Exception:
@@ -941,9 +1127,26 @@ class QuoteTagPlugin(Star):
             event.set_extra(EXTRA_SEQ_MSG, {i["seq"]: i["message_id"] for i in recent})
             event.set_extra(EXTRA_SEQ_USER, {i["seq"]: i["sender_id"] for i in recent})
 
-            rule_text = self.build_rule_prompt()
+            # 场景判断：私聊 / 群聊各注入一套引用规则
+            try:
+                is_private = bool(event.is_private_chat())
+            except Exception:
+                is_private = False
+
+            audience = self._sticker_audience(event)
+            event.set_extra("quote_tag_sticker_audience", audience)
+            rule_text = self.build_rule_prompt(
+                is_private=is_private,
+                audience=audience,
+            )
             if not rule_text:
                 return
+            try:
+                context_guard = wechat_context_tag_guard(event.get_platform_name())
+            except Exception:
+                context_guard = ""
+            if context_guard:
+                rule_text += "\n\n" + context_guard
             pos = self._c("injection_position", "after_user_input")
 
             # 规则是稳定文本，放进 system_prompt 不会破坏提示词缓存
@@ -955,7 +1158,9 @@ class QuoteTagPlugin(Star):
             # 编号列表每轮都变，必须走 extra_user_content_parts 并标记为临时，
             # 否则会污染对话历史、每轮都把 system_prompt 缓存打掉
             dynamic = []
-            if bool(self._c("inject_context_list", True)) and recent:
+            inject_list = self._c("inject_context_list_private", True) if is_private \
+                else self._c("inject_context_list", True)
+            if bool(inject_list) and recent:
                 dynamic.append("最近消息（可引用）：\n" + self.build_context_list(recent))
             if pos == "after_user_input":
                 dynamic.append(rule_text)
@@ -987,20 +1192,34 @@ class QuoteTagPlugin(Star):
             raw = resp.completion_text or ""
             if not raw:
                 return
-            ctx = self._parse_ctx(event.get_extra(EXTRA_SEQ_MSG),
-                                  event.get_extra(EXTRA_SEQ_USER))
+            # 先抠掉模型可能照抄的图片占位符 [Image Attachment: path X]
+            raw, att_imgs = _extract_attachment_paths(raw)
+            raw, look_n = LOOKPOST_RE.subn("", raw)
+            if look_n:
+                event.set_extra(EXTRA_LOOKPOST, True)
+                try:
+                    asyncio.create_task(self._fire_lookpost())
+                except Exception:
+                    pass
+            ctx = self._parse_ctx(
+                event.get_extra(EXTRA_SEQ_MSG),
+                event.get_extra(EXTRA_SEQ_USER),
+                audience=event.get_extra("quote_tag_sticker_audience")
+                or self._sticker_audience(event),
+            )
             res = parse(raw, ctx, self._parse_opts())
 
             if res.hits:
                 self._record(event, raw, res)
 
             # 正文被标签占满时留一个零宽空格，免得空消息被丢掉
-            resp.completion_text = res.text or (ZWSP if res.touched else "")
+            resp.completion_text = res.text or (ZWSP if (res.touched or att_imgs) else "")
 
-            if not res.touched:
+            if not res.touched and not att_imgs:
                 return
             plan = {
                 "reply_id": res.reply_id,
+                "segments": [dict(s) for s in res.segments],
                 "ats": res.ats,
                 "stickers": [{"name": s["name"], "path": s["path"]} for s in res.stickers],
                 "faces": res.faces,
@@ -1008,6 +1227,7 @@ class QuoteTagPlugin(Star):
                 "pokes": res.pokes,
                 "dice": list(res.dice),
                 "rps": list(res.rps),
+                "images": att_imgs,
             }
             event.set_extra(EXTRA_PLAN, plan)
             # 兼容 0.1.0：air_sense 之类想自己接管挂引用的插件还能读到组件
@@ -1019,6 +1239,21 @@ class QuoteTagPlugin(Star):
                 self.store.save()
         except Exception as e:
             logger.warning(f"[quote_tag] on_llm_response 处理失败: {e}")
+
+    @staticmethod
+    def _collapse_chain_text(chain, text):
+        """多引用模式：把主链正文收成第一段文本，多余的 Plain 清空"""
+        text = text if text else ZWSP
+        replaced = False
+        for comp in chain:
+            if isinstance(comp, Comp.Plain):
+                if not replaced:
+                    comp.text = text
+                    replaced = True
+                else:
+                    comp.text = ""
+        if not replaced:
+            chain.append(Comp.Plain(text))
 
     def _record(self, event, raw, res):
         self._stats["parsed"] += 1
@@ -1047,18 +1282,44 @@ class QuoteTagPlugin(Star):
         if not self._enabled():
             return
         try:
+            # 内部引用上下文标签只用于模型理解，不能随正文发到任何平台。
+            # 放在 plan 判断之前，确保普通回复、没有引用动作的回复也先被清干净。
+            result = event.get_result()
+            if result is not None and getattr(result, "chain", None):
+                for comp in result.chain:
+                    if isinstance(comp, Comp.Plain):
+                        comp.text = _strip_internal_context_tags(str(comp.text or ""))
             plan = event.get_extra(EXTRA_PLAN)
             if not plan:
                 return
+            if isinstance(plan, dict):
+                for seg in plan.get("segments") or []:
+                    if isinstance(seg, dict) and "text" in seg:
+                        seg["text"] = _strip_internal_context_tags(seg.get("text"))
+                if "text" in plan:
+                    plan["text"] = _strip_internal_context_tags(plan.get("text"))
             result = event.get_result()
             if result is None or result.chain is None:
                 return
             chain = result.chain
 
             # ---- 前缀：引用必须是第一个组件，然后才是 @ ----
+            # 多引用：模型可在正文不同位置写多个 〔引用:N〕，解析层已把它们切成
+            # 若干段。这里让主链只保留第一段，其余段落交给 after_message_sent
+            # 逐条带上各自的引用发出去，绕开平台「引用只挂第一条」的限制。
+            segments = plan.get("segments") or []
+            if segments:
+                # 相邻的引用标签会切出一个只有空格/换行的段。它要是被当成主消息，
+                # AstrBot 会判定空消息跳过，排在后面的正文也永远发不出去。
+                segments = [s for s in segments if (s.get("text") or "").strip()]
+            multi = len(segments) > 1
+            head_reply = (
+                segments[0].get("reply_id") if segments else plan.get("reply_id")
+            )
+
             prefix = []
-            if plan.get("reply_id") and not (chain and isinstance(chain[0], Comp.Reply)):
-                comp = make_reply(plan["reply_id"])
+            if head_reply and not (chain and isinstance(chain[0], Comp.Reply)):
+                comp = make_reply(head_reply)
                 if comp is not None:
                     prefix.append(comp)
                 else:
@@ -1071,6 +1332,10 @@ class QuoteTagPlugin(Star):
                 chain[0:0] = prefix
 
             # ---- 附件：表情包图片 + QQ 表情组件 ----
+            # 主链正文收成第一段有内容的文本，其余段落已排队等主消息发完再发
+            if segments:
+                self._collapse_chain_text(chain, segments[0].get("text"))
+
             attach = []
             mode = self._c("sticker_send_mode", "append")
             stickers = plan.get("stickers") or []
@@ -1084,6 +1349,12 @@ class QuoteTagPlugin(Star):
                 if comp is not None:
                     attach.append(comp)
 
+            # 模型照抄图片占位符时，把真图当图片发出去，别让它变成一串路径文本
+            for p in plan.get("images") or []:
+                comp = make_image(p, event.get_platform_name())
+                if comp is not None:
+                    attach.append(comp)
+
             if attach:
                 if mode == "prepend":
                     idx = len(prefix)  # 插在引用/@ 后面、正文前面
@@ -1093,6 +1364,11 @@ class QuoteTagPlugin(Star):
 
             # ---- 留给 after_message_sent 的活儿 ----
             todo = {}
+            if multi:
+                todo["quote_segments"] = [
+                    {"reply_id": s.get("reply_id"), "text": s.get("text") or ""}
+                    for s in segments[1:]
+                ]
             if mode == "separate" and stickers:
                 todo["stickers"] = stickers
             if plan.get("reactions"):
@@ -1125,12 +1401,90 @@ class QuoteTagPlugin(Star):
     # 5. 发送后：单独发表情包 + 调协议端 API
     # ------------------------------------------------------------
 
+    _SEG_FALLBACK_REGEX = r".*?(?:\([^)]*\)|[。？！~…\n]+)|.+$"
+    _SEG_FALLBACK_CLEANUP = r"[。\n\n\r\n*]"
+
+    def _seg_config(self):
+        """读取 AstrBot 的自动分段设置，让补发的引用段和主消息看起来一样。"""
+        seg = {}
+        try:
+            cfg = self.context.get_config()
+            seg = (cfg.get("platform_settings") or {}).get("segmented_reply") or {}
+        except Exception:
+            seg = {}
+        interval = str(seg.get("interval") or "1.5,3.5")
+        try:
+            lo, hi = [float(x) for x in interval.split(",")[:2]]
+        except Exception:
+            lo, hi = 1.5, 3.5
+        if lo > hi:
+            lo, hi = hi, lo
+        try:
+            threshold = int(seg.get("words_count_threshold", 10000) or 10000)
+        except Exception:
+            threshold = 10000
+        return {
+            "enable": bool(seg.get("enable", True)),
+            "regex": seg.get("regex") or self._SEG_FALLBACK_REGEX,
+            "cleanup": seg.get("content_cleanup_rule", self._SEG_FALLBACK_CLEANUP),
+            "threshold": threshold,
+            "interval": (lo, hi),
+        }
+
+    def _segmented_chunks(self, text):
+        """按 AstrBot 的分段规则把一段文字拆成小气泡。"""
+        text = (text or "").strip()
+        if not text:
+            return []
+        cfg = self._seg_config()
+        if not cfg["enable"] or len(text) > cfg["threshold"]:
+            return [text]
+        try:
+            chunks = re.findall(cfg["regex"], text, re.DOTALL | re.MULTILINE)
+        except re.error:
+            chunks = re.findall(
+                self._SEG_FALLBACK_REGEX, text, re.DOTALL | re.MULTILINE
+            )
+        out = []
+        for chunk in chunks:
+            chunk = (chunk or "").strip()
+            if not chunk:
+                continue
+            if cfg["cleanup"]:
+                try:
+                    chunk = re.sub(cfg["cleanup"], "", chunk).strip()
+                except re.error:
+                    pass
+            if chunk:
+                out.append(chunk)
+        return out or [text]
+
     @filter.after_message_sent()
     async def after_message_sent(self, event: AstrMessageEvent):
         todo = self._pending.pop(id(event), None)
         if not todo or not self._enabled():
             return
         try:
+            seg_cfg = self._seg_config()
+            for seg in todo.get("quote_segments") or []:
+                rid = seg.get("reply_id")
+                chunks = self._segmented_chunks(seg.get("text") or "")
+                for idx, chunk in enumerate(chunks):
+                    seg_chain = []
+                    if idx == 0 and rid:
+                        comp = make_reply(rid)
+                        if comp is not None:
+                            seg_chain.append(comp)
+                    if chunk:
+                        seg_chain.append(Comp.Plain(chunk))
+                    if not seg_chain:
+                        continue
+                    if idx == 0:
+                        await asyncio.sleep(random.uniform(0.8, 1.8))
+                    else:
+                        lo, hi = seg_cfg["interval"]
+                        await asyncio.sleep(random.uniform(lo, hi))
+                    await event.send(event.chain_result(seg_chain))
             for s in todo.get("stickers") or []:
                 comp = make_image(s["path"], event.get_platform_name())
                 if comp is not None:
@@ -1149,6 +1503,34 @@ class QuoteTagPlugin(Star):
                 await self._exec_rps(event, arg)
         except Exception as e:
             logger.warning(f"[quote_tag] after_message_sent 处理失败: {e}")
+
+    def _find_qzone_plugin(self):
+        ctx = getattr(self, "context", None)
+        getter = getattr(ctx, "get_registered_star", None)
+        if not callable(getter):
+            return None
+        try:
+            meta = getter(QZONE_STAR_NAME)
+        except Exception:
+            meta = None
+        if meta is None:
+            return None
+        for obj in (getattr(meta, "star_cls", None), meta, getattr(meta, "instance", None)):
+            if obj is not None and hasattr(obj, "trigger_proactive_now"):
+                return obj
+        return None
+
+    async def _fire_lookpost(self, delay: float = 1.2):
+        try:
+            await asyncio.sleep(delay)
+            plugin = self._find_qzone_plugin()
+            if plugin is None:
+                logger.warning("[quote_tag] lookpost skipped: qzone plugin not found")
+                return
+            ok = await plugin.trigger_proactive_now(reason="chat_tag")
+            logger.info("[quote_tag] lookpost triggered ok=%s", ok)
+        except Exception as e:
+            logger.warning(f"[quote_tag] lookpost failed: {e}")
 
     @staticmethod
     def _client(event):
@@ -1257,8 +1639,11 @@ class QuoteTagPlugin(Star):
             return
         buf = self._buffers.get(event.unified_msg_origin) or []
         recent = list(buf)[-self._window():]
-        ctx = self._parse_ctx({i["seq"]: i["message_id"] for i in recent},
-                              {i["seq"]: i["sender_id"] for i in recent})
+        ctx = self._parse_ctx(
+            {i["seq"]: i["message_id"] for i in recent},
+            {i["seq"]: i["sender_id"] for i in recent},
+            audience=self._sticker_audience(event),
+        )
         res = parse(text, ctx, self._parse_opts())
         lines = [f"清洗后正文: {res.text or '(空)'}"]
         if res.reply_id:
@@ -1305,6 +1690,7 @@ class QuoteTagPlugin(Star):
             ("stickers/delete", self.api_sticker_delete, ["POST"], "删除表情包"),
             ("stickers/upload", self.api_sticker_upload, ["POST"], "上传表情包"),
             ("stickers/sync", self.api_sticker_sync, ["POST"], "重新扫描目录"),
+            ("stickers/curate", self.api_stickers_curate, ["POST"], "按推荐保留约 N 个，其余禁用"),
             ("logs", self.api_logs, ["GET"], "最近解析记录"),
             ("buffers", self.api_buffers, ["GET"], "会话缓冲区"),
             ("parse/test", self.api_parse_test, ["POST"], "试解析"),
@@ -1375,7 +1761,7 @@ class QuoteTagPlugin(Star):
 
     @staticmethod
     def _coerce(key, value):
-        if key.startswith("enable_") or key in ("inject_context_list", "show_sender_id",
+        if key.startswith("enable_") or key in ("inject_context_list", "inject_context_list_private", "show_sender_id",
                                                 "sticker_fuzzy_match", "sticker_auto_import",
                                                 "loose_brackets"):
             if isinstance(value, str):
@@ -1401,11 +1787,12 @@ class QuoteTagPlugin(Star):
 
     async def api_prompt_preview(self):
         return self._ok(
-            rule_prompt=self.build_rule_prompt(),
+            rule_prompt=self.build_rule_prompt(audience="all"),
             position=self._c("injection_position", "after_user_input"),
             sticker_listing=self.store.prompt_list(
                 self._c("sticker_list_style", "names_with_desc"),
-                self._c("sticker_list_max", 60)),
+                self._c("sticker_list_max", 50),
+                audience="all"),
         )
 
     async def api_stickers(self):
@@ -1480,6 +1867,19 @@ class QuoteTagPlugin(Star):
         return self._ok(added=added, missing=missing,
                         stickers=self.store.to_list())
 
+    async def api_stickers_curate(self):
+        try:
+            body = await self._body()
+            keep = max(1, min(500, int(body.get("keep") or 50)))
+        except Exception:
+            keep = 50
+        try:
+            result = self.store.curate(keep)
+            return self._ok(**result, stickers=self.store.to_list())
+        except Exception as e:
+            logger.warning(f"[quote_tag] 按推荐保留失败: {e}")
+            return self._err(f"整理失败: {e}")
+
     async def api_stickers_duplicates(self):
         """扫描表情包库，返回内容相同的重复组列表。"""
         try:
@@ -1538,7 +1938,7 @@ class QuoteTagPlugin(Star):
             # 没指定会话就造一批假序号，只验证标签本身写对了没
             seq_msg = {i: f"fake_msg_{i}" for i in range(1, 16)}
             seq_user = {i: f"fake_user_{i}" for i in range(1, 16)}
-        res = parse(text, self._parse_ctx(seq_msg, seq_user), self._parse_opts())
+        res = parse(text, self._parse_ctx(seq_msg, seq_user, audience="all"), self._parse_opts())
         return self._ok(result=res.to_dict(), simulated=not bool(buf))
 
     # ------------------------------------------------------------

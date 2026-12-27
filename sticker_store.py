@@ -21,10 +21,12 @@ sticker_store
 
 import base64
 import json
+import math
 import os
 import re
 import shutil
 import time
+import zlib
 
 try:
     from .tag_engine import match_name
@@ -34,6 +36,36 @@ except ImportError:  # pragma: no cover - 脱离包环境跑测试时
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 THUMB_MAX = 128
 _SAFE_NAME = re.compile(r'[\\/:*?"<>|\r\n\t]')
+
+# 同一个表达尽量归到一组，清单里每组只出一个代表，组内轮换。
+# 关键词按长度优先匹配，避免「想」这种单字盖过「想你」。
+STICKER_GROUPS = (
+    ("装可怜", ("装可怜", "可怜", "委屈", "眼泪", "哭")),
+    ("撒娇", ("撒娇", "黏人", "粘人", "不要走", "哼")),
+    ("抱抱", ("抱抱", "贴贴", "抱")),
+    ("亲亲", ("亲亲", "亲吻", "吻", "mua")),
+    ("生气", ("生气", "凶", "训斥", "警告", "怒")),
+    ("无语", ("无语", "沉默", "白眼", "汗")),
+    ("晚安", ("晚安", "睡觉", "睡", "困")),
+    ("想你", ("想你", "思念", "想")),
+    ("可爱", ("可爱", "卖萌", "萌")),
+    ("摸头", ("摸头", "摸")),
+    ("开心", ("开心", "笑", "高兴", "欣喜")),
+    ("害羞", ("害羞", "脸红", "羞")),
+    ("吃醋", ("吃醋", "占有", "醋")),
+    ("安慰", ("安慰", "别难过")),
+    ("拒绝", ("拒绝", "不行", "不要")),
+    ("等消息", ("等消息", "消息", "回复", "在吗")),
+    ("亲密", ("亲密", "暧昧", "调情")),
+)
+
+QUERY_SYNONYMS = {
+    "猫猫": "小猫",
+    "猫咪": "小猫",
+    "喵喵": "小猫",
+    "狗狗": "小狗",
+    "修勾": "小狗",
+}
 
 
 class StickerStore:
@@ -107,6 +139,7 @@ class StickerStore:
                     "file": fn, "aliases": [], "desc": "",
                     "enabled": True, "uses": 0,
                     "added_at": int(time.time()),
+                    "emotion": "", "scope": "owner",
                 }
                 added += 1
 
@@ -132,10 +165,36 @@ class StickerStore:
 
     # ---------------- 查询 ----------------
 
-    def available(self):
-        """可用(启用且文件存在)的 {名字: meta}"""
-        return {n: m for n, m in self.data.get("stickers", {}).items()
-                if m.get("enabled", True) and not m.get("missing")}
+    @staticmethod
+    def _scope_of(meta):
+        scope = str((meta or {}).get("scope") or "owner").strip().lower()
+        return scope if scope in ("owner", "private", "group", "all") else "owner"
+
+    @classmethod
+    def _scope_allows(cls, meta, audience):
+        if not audience or audience == "all":
+            return True
+        scope = cls._scope_of(meta)
+        if scope == "all":
+            return True
+        if scope == "owner":
+            return audience == "owner"
+        if scope == "private":
+            return audience in ("owner", "private")
+        if scope == "group":
+            return audience == "group"
+        return audience == "owner"
+
+    def available(self, audience=None):
+        """可用(启用且文件存在)的 {名字: meta}；audience 不为空时按使用范围过滤。"""
+        out = {n: m for n, m in self.data.get("stickers", {}).items()
+               if m.get("enabled", True) and not m.get("missing")}
+        if audience and audience != "all":
+            out = {
+                n: m for n, m in out.items()
+                if self._scope_allows(m, audience)
+            }
+        return out
 
     @staticmethod
     def _split_desc_suffix(name):
@@ -147,43 +206,227 @@ class StickerStore:
         base = m.group(1).strip() or text
         return base, m.group(2).strip()
 
-    def resolve(self, name, fuzzy=True):
-        """LLM 给的名字 -> {"name","path"}，找不到返回 None"""
+    def resolve(self, name, fuzzy=True, audience="all"):
+        """LLM 给的名字/表达 -> {"name","path"}，找不到或超出使用范围返回 None。"""
         q = str(name or "").strip()
         if not q:
             return None
-        avail = self.available()
+        avail = self.available(audience)
         if not avail:
             return None
         cands = {n: m.get("aliases") or [] for n, m in avail.items()}
-        base, _desc = self._split_desc_suffix(q)
+        base, desc = self._split_desc_suffix(q)
         queries = [q]
         if base and base != q:
             queries.append(base)
+
+        # 先精确试：完整名字 -> 去掉(描述)后的名字；再按原逻辑做模糊。
+        hit = None
         for query in queries:
             hit = match_name(query, cands, fuzzy=False)
             if hit:
-                return {"name": hit, "path": os.path.join(self.dir, avail[hit]["file"])}
-        for query in queries:
-            hit = match_name(query, cands, fuzzy=fuzzy)
-            if hit:
-                return {"name": hit, "path": os.path.join(self.dir, avail[hit]["file"])}
-        return None
+                break
+        if not hit:
+            for query in queries:
+                hit = match_name(query, cands, fuzzy=fuzzy)
+                if hit:
+                    break
+        # 表情包清单的括号描述也可以当表达，兜底找一张同情绪的图。
+        if not hit and desc:
+            hit = self._resolve_by_meaning(desc, avail)
+        if not hit:
+            hit = self._resolve_by_meaning(q, avail)
+        if not hit:
+            return None
+        return {"name": hit, "path": os.path.join(self.dir, avail[hit]["file"])}
 
-    def prompt_list(self, style="names", limit=60):
-        """生成注入提示词用的表情包清单"""
-        avail = self.available()
+    @staticmethod
+    def _desc_group(desc):
+        text = str(desc or "")
+        if not text:
+            return ""
+        best, best_len = "", 0
+        for label, words in STICKER_GROUPS:
+            for w in words:
+                if w and w in text and len(w) > best_len:
+                    best, best_len = label, len(w)
+        return best
+
+    @classmethod
+    def _group_of(cls, meta):
+        emotion = str((meta or {}).get("emotion") or "").strip()
+        return emotion or cls._desc_group((meta or {}).get("desc"))
+
+    @staticmethod
+    def _sticker_score(meta, now=None):
+        now = time.time() if now is None else now
+        try:
+            uses = int(meta.get("uses") or 0)
+        except Exception:
+            uses = 0
+        score = 1.0 + math.log1p(max(0, uses)) * 2.0
+        try:
+            last = float(meta.get("last_used") or 0)
+        except Exception:
+            last = 0.0
+        if last > 0:
+            score += max(0.0, 1.0 - (now - last) / (30 * 86400)) * 2.0
+        try:
+            added = float(meta.get("added_at") or 0)
+        except Exception:
+            added = 0.0
+        if added > 0:
+            score += max(0.0, 1.0 - (now - added) / (14 * 86400)) * 1.5
+        return score
+
+    @staticmethod
+    def _bigrams(text):
+        s = re.sub(r"[\W_]+", "", str(text or "").lower())
+        if len(s) < 2:
+            return {s} if s else set()
+        return {s[i:i + 2] for i in range(len(s) - 1)}
+
+    def _resolve_by_meaning(self, query, avail=None):
+        q = str(query or "").strip()
+        if len(q) < 2:
+            return None
+        q = QUERY_SYNONYMS.get(q, q)
+        avail = avail or self.available()
+        if not avail:
+            return None
+        label = self._desc_group(q)
+        members = []
+        if label:
+            members = [
+                (n, m) for n, m in avail.items()
+                if self._group_of(m) == label
+                or self._desc_group(m.get("desc")) == label
+            ]
+        if not members:
+            members = [
+                (n, m) for n, m in avail.items()
+                if q in str(m.get("emotion") or "")
+            ]
+        if not members:
+            q_bg = self._bigrams(q)
+            min_overlap = 2 if len(q_bg) >= 3 else 1
+            scored = []
+            for n, m in avail.items():
+                d = str(m.get("desc") or "")
+                overlap = len(q_bg & self._bigrams(d))
+                if overlap >= min_overlap:
+                    scored.append((overlap, n, m))
+            scored.sort(key=lambda x: (-x[0], -self._sticker_score(x[2])))
+            members = [(n, m) for _, n, m in scored[:5]]
+        if not members:
+            return None
+        members = sorted(members, key=lambda kv: -self._sticker_score(kv[1]))[:5]
+        idx = (int(time.time() // 600) + zlib.crc32(q.encode("utf-8"))) % len(members)
+        hit = members[idx][0]
+        if self.log:
+            try:
+                self.log.info(f"[quote_tag] 表情包语义匹配: {q} -> {hit}")
+            except Exception:
+                pass
+        return hit
+
+    def prompt_list(self, style="names", limit=50, audience="all"):
+        """生成注入提示词用的“常用表情包”清单。
+
+        只展示每组的高分代表，组内按时间轮换；完整库仍可通过名字或表达解析。
+        """
+        avail = self.available(audience)
         if not avail or style == "off":
             return ""
-        items = sorted(avail.items(), key=lambda kv: -int(kv[1].get("uses") or 0))
-        items = items[:max(1, int(limit or 60))]
+        now = time.time()
+        limit = max(1, int(limit or 50))
+        scored = {n: self._sticker_score(m, now) for n, m in avail.items()}
+        groups = {}
+        for n, m in avail.items():
+            label = self._group_of(m) or ("name:" + n)
+            groups.setdefault(label, []).append((n, m))
+        bucket = int(now // 600)
+        picked = []
+        for label, members in groups.items():
+            group_score = max(scored[n] for n, _ in members)
+            top = sorted(members, key=lambda kv: -scored[kv[0]])[:3]
+            if not top:
+                continue
+            idx = (bucket + zlib.crc32(label.encode("utf-8"))) % len(top)
+            n, m = top[idx]
+            picked.append((n, m, group_score))
+        picked.sort(key=lambda x: -x[2])
+        items = picked[:limit]
         if style == "names_with_desc":
             parts = []
-            for n, m in items:
-                d = (m.get("desc") or "").strip()
+            for n, m, _ in items:
+                d = str(m.get("emotion") or "").strip() or self._desc_group(m.get("desc"))
+                if not d:
+                    d = str(m.get("desc") or "").strip()[:24]
+                if len(d) > 24:
+                    d = d[:24]
                 parts.append(f"{n}({d})" if d else n)
             return "、".join(parts)
-        return "、".join(n for n, _ in items)
+        return "、".join(n for n, _, _ in items)
+
+    def curate(self, keep=50):
+        """按情绪分组，每组先留高分代表，再用剩余名额补高频；其余只禁用不删除。"""
+        keep = max(1, int(keep or 50))
+        stickers = self.data.setdefault("stickers", {})
+        enabled = {
+            n: m for n, m in stickers.items()
+            if m.get("enabled", True) and not m.get("missing")
+        }
+        if len(enabled) <= keep:
+            return {"kept": len(enabled), "disabled": 0, "changed": False}
+        now = time.time()
+        groups = {}
+        for n, m in enabled.items():
+            label = self._group_of(m) or "其他"
+            groups.setdefault(label, []).append((n, m))
+        for label in groups:
+            groups[label].sort(key=lambda kv: -self._sticker_score(kv[1], now))
+        kept = []
+        for label, members in groups.items():
+            kept.append(members[0])
+        if len(kept) > keep:
+            kept.sort(key=lambda kv: -self._sticker_score(kv[1], now))
+            kept = kept[:keep]
+        else:
+            remaining = keep - len(kept)
+            queues = []
+            for label, members in groups.items():
+                if len(members) > 1:
+                    queues.append(
+                        (self._sticker_score(members[0][1], now), list(members[1:]))
+                    )
+            queues.sort(key=lambda x: -x[0])
+            while remaining > 0 and queues:
+                progressed = False
+                for _, q in queues:
+                    if not q:
+                        continue
+                    kept.append(q.pop(0))
+                    remaining -= 1
+                    progressed = True
+                    if remaining <= 0:
+                        break
+                if not progressed:
+                    break
+        keep_names = {n for n, _ in kept}
+        disabled = 0
+        for n, m in enabled.items():
+            if n not in keep_names:
+                m["enabled"] = False
+                disabled += 1
+        for n, m in kept:
+            m["enabled"] = True
+        self.save()
+        return {
+            "kept": len(keep_names),
+            "disabled": disabled,
+            "changed": bool(disabled),
+        }
 
     def bump(self, name):
         m = self.data.get("stickers", {}).get(name)
@@ -205,6 +448,7 @@ class StickerStore:
         self.data.setdefault("stickers", {})[name] = {
             "file": fn, "aliases": [], "desc": "", "enabled": True,
             "uses": 0, "added_at": int(time.time()), "missing": False,
+            "emotion": "", "scope": "owner",
         }
         self.save()
         return name
@@ -221,6 +465,13 @@ class StickerStore:
             meta["aliases"] = [a.strip() for a in (raw or []) if a and a.strip()]
         if "desc" in patch:
             meta["desc"] = str(patch["desc"] or "")[:200]
+        if "emotion" in patch:
+            meta["emotion"] = str(patch["emotion"] or "").strip()[:30]
+        if "scope" in patch:
+            scope = str(patch["scope"] or "owner").strip().lower()
+            if scope not in ("owner", "private", "group", "all"):
+                scope = "owner"
+            meta["scope"] = scope
         if "enabled" in patch:
             meta["enabled"] = bool(patch["enabled"])
         new_name = (patch.get("name") or "").strip()
@@ -432,9 +683,13 @@ class StickerStore:
                 "file": m.get("file", ""),
                 "aliases": m.get("aliases") or [],
                 "desc": m.get("desc") or "",
+                "emotion": str(m.get("emotion") or "") or self._group_of(m),
+                "scope": self._scope_of(m),
                 "enabled": bool(m.get("enabled", True)),
                 "missing": bool(m.get("missing")),
                 "uses": int(m.get("uses") or 0),
+                "added_at": int(m.get("added_at") or 0),
+                "last_used": int(m.get("last_used") or 0),
             })
         return out
 

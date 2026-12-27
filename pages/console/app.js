@@ -178,6 +178,8 @@ function renderTagCards() {
 function renderRuleFields() {
   const box = $("#rule-fields");
   box.innerHTML = "";
+  const pbox = $("#rule-private-box");
+  if (pbox) pbox.hidden = !state.config["enable_tag_quote"];
   TAG_ORDER.forEach((key) => {
     if (!state.config[`enable_tag_${key}`]) return;
     const meta = TAG_META[key];
@@ -342,6 +344,14 @@ function stickerCard(s) {
              placeholder="别名，逗号分隔" aria-label="别名" />
       <input class="sticker-line" data-k="desc" value="${escapeAttr(s.desc || "")}"
              placeholder="什么场合发这张" aria-label="描述" />
+      <input class="sticker-line" data-k="emotion" value="${escapeAttr(s.emotion || "")}"
+             placeholder="情绪/表达，如 装可怜" aria-label="情绪/表达" />
+      <select class="sticker-line" data-k="scope" aria-label="使用范围">
+        <option value="owner" ${(s.scope || "owner") === "owner" ? "selected" : ""}>只给主人</option>
+        <option value="private" ${s.scope === "private" ? "selected" : ""}>所有私聊</option>
+        <option value="group" ${s.scope === "group" ? "selected" : ""}>群聊</option>
+        <option value="all" ${s.scope === "all" ? "selected" : ""}>所有场景</option>
+      </select>
     </div>
     <div class="sticker-foot">
       <label class="switch" title="启用">
@@ -399,6 +409,8 @@ async function updateSticker(s, patch, onFail) {
       s.aliases = String(patch.aliases).split(/[,，\s、]+/).filter(Boolean);
     }
     if ("desc" in patch) s.desc = patch.desc;
+    if ("emotion" in patch) s.emotion = patch.emotion;
+    if ("scope" in patch) s.scope = patch.scope;
     if ("enabled" in patch) s.enabled = patch.enabled;
     toast("已保存");
     renderStickers();
@@ -600,6 +612,19 @@ async function boot() {
       refreshPrompt();
     } catch (e) {
       fail("扫描目录", e);
+    }
+  });
+  $("#curate").addEventListener("click", async () => {
+    const keep = Math.max(1, parseInt($("#curate-keep").value || "50", 10));
+    if (!confirm(`按情绪分组保留约 ${keep} 个，其余只禁用、不删除图片。继续？`)) return;
+    try {
+      const res = await post("stickers/curate", { keep });
+      stickers = (res && res.stickers) || stickers;
+      renderStickers();
+      toast(`已保留 ${res.kept || 0} 个，禁用 ${res.disabled || 0} 个`);
+      refreshPrompt();
+    } catch (e) {
+      fail("按推荐保留", e);
     }
   });
   $("#dup-apply").addEventListener("click", resolveDuplicates);
