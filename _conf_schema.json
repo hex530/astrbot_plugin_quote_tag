@@ -162,7 +162,7 @@
     "description": "主人 ID（只给主人用的范围）",
     "type": "string",
     "hint": "逗号分隔。私聊时发送人 ID 在这里面，才会看到「只给主人」范围的表情包；微信主人 ID 也一起填。",
-    "default": "123456789"
+    "default": ""
   },
   "sticker_fuzzy_match": {
     "description": "表情包名字模糊匹配",

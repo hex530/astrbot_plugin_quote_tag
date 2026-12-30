@@ -371,7 +371,7 @@ CONFIG_DEFAULTS = {
     "sticker_scan_interval": 60,
     "sticker_list_style": "names_with_desc",
     "sticker_list_max": 50,
-    "sticker_owner_ids": "123456789",
+    "sticker_owner_ids": "",
     "face_mode": "emoji",
     "face_custom_map": "",
     "emoji_custom_map": "",
@@ -654,7 +654,7 @@ class QuoteTagPlugin(Star):
             return {}
 
     def _sticker_owner_ids(self):
-        raw = self._c("sticker_owner_ids", "123456789")
+        raw = self._c("sticker_owner_ids", "")
         if isinstance(raw, (list, tuple, set)):
             items = [str(x).strip() for x in raw]
         else:
